@@ -792,6 +792,21 @@ void SetPolyG4(POLY_G4* p)
 	setPolyG4(p);
 }
 
+void SetDrawStp(DR_STP* p, int pbw)
+{
+	setDrawStp(p, pbw);
+}
+
+void SetLineF2(LINE_F2* p)
+{
+	setLineF2(p);
+}
+
+void SetLineF4(LINE_F4* p)
+{
+	setLineF4(p);
+}
+
 void TermPrim(void* p)
 {
 	termPrim(p);
