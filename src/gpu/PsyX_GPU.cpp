@@ -1101,7 +1101,7 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
 		MakeVertexTriangle(firstVertex, &poly->x0, &poly->x1, &poly->x2, gteIndex);
 		MakeTexcoordTriangleZero(firstVertex, 0);
-		MakeColourTriangle(firstVertex, shadeTexOn, &poly->r0, &poly->r0, &poly->r0);
+		MakeColourTriangle(firstVertex, true, &poly->r0, &poly->r0, &poly->r0);	// no texture: the raw bit is ignored
 
 		g_vertexIndex += 3;
 
@@ -1142,7 +1142,7 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
 		MakeVertexQuad(firstVertex, &poly->x0, &poly->x1, &poly->x3, &poly->x2, gteIndex);
 		MakeTexcoordQuadZero(firstVertex, 0);
-		MakeColourQuad(firstVertex, shadeTexOn, &poly->r0, &poly->r0, &poly->r0, &poly->r0);
+		MakeColourQuad(firstVertex, true, &poly->r0, &poly->r0, &poly->r0, &poly->r0);	// no texture: the raw bit is ignored
 
 		TriangulateQuad();
 
@@ -1296,7 +1296,7 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
 		MakeVertexRect(firstVertex, &poly->x0, poly->w, poly->h, gteIndex);
 		MakeTexcoordQuadZero(firstVertex, 0);
-		MakeColourQuad(firstVertex, shadeTexOn, &poly->r0, &poly->r0, &poly->r0, &poly->r0);
+		MakeColourQuad(firstVertex, true, &poly->r0, &poly->r0, &poly->r0, &poly->r0);	// no texture: the raw bit is ignored
 
 		TriangulateQuad();
 
