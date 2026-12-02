@@ -1492,6 +1492,10 @@ static int ProcessDrawEnv(P_TAG* polyTag)
 			break;
 		}
 		case 0:
+			// a zero word is a GPU NOP (DR_MODE with no texture window); keep going
+			if (code == 0)
+				break;
+
 			// proceed to next primitive tag
 			return processedLongs;
 		}
