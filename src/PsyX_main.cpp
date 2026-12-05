@@ -161,6 +161,12 @@ int PsyX_Sys_GetVBlankCount()
 
 int intrThreadMain(void* data)
 {
+	// the vblanks are counted against a schedule (next vblank = previous one + timestep), not by
+	// restarting the timer at each vblank: the restart dropped the time past the step, so a vblank
+	// took ~16.8 ms instead of 16.67 and 30 fps games drifted against a 60 Hz display (vsync on:
+	// a frame was shown twice every second or so)
+	double nextVbl = 0.0;
+
 	Util_InitHPCTimer(&g_vblTimer);
 
 	while (!g_stopIntrThread)
@@ -168,23 +174,31 @@ int intrThreadMain(void* data)
 		// step counters
 		{
 			const double timestep = g_vmode == MODE_NTSC ? FIXED_TIME_STEP_NTSC : FIXED_TIME_STEP_PAL;
-			const double vblDelta = Util_GetHPCTime(&g_vblTimer, 0);
+			const double now = Util_GetHPCTime(&g_vblTimer, 0);
 
-			if (vblDelta > timestep)
+			if (nextVbl == 0.0)
+				nextVbl = now + timestep;
+
+			if (now >= nextVbl)
 			{
 				SDL_LockMutex(g_intrMutex);
-				
+
 				if (vsync_callback)
 					vsync_callback();
-				
+
 				SDL_UnlockMutex(g_intrMutex);
-				
+
 				// do vblank events
 				g_psxSysCounters[PsxCounter_VBLANK]++;
-			
-				Util_GetHPCTime(&g_vblTimer, 1);
+
+				nextVbl += timestep;
+
+				// far behind (the process was stopped, e.g. in a debugger): restart the schedule
+				// instead of a burst of vblanks
+				if (now - nextVbl > timestep * 4)
+					nextVbl = now + timestep;
 			}
-			
+
 		}
 	}
 
