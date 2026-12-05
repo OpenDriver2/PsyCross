@@ -541,7 +541,9 @@ int CdReadSync(int mode, u_char* result)
 		}
 	}
 
-	return -1;
+	// no read pending (finished, or none issued, e.g. CdReadFile did not find the file):
+	// complete, as PsyQ; -1 made "while (CdReadSync(0, result) != 0)" loops spin forever
+	return 0;
 }
 
 int CdSetDebug(int level)
