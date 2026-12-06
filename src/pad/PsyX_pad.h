@@ -5,6 +5,8 @@
 extern "C" {
 #endif
 
+extern int		g_padCommEnable;	/* defined in LIBPAD.C */
+
 extern void		PsyX_Pad_InitPad(int slot, u_char* padData);
 extern void		PsyX_Pad_Vibrate(int mtap, int slot, unsigned char* table, int len);
 extern int		PsyX_Pad_GetStatus(int mtap, int slot);
