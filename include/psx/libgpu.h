@@ -2,6 +2,7 @@
 #define LIBGPU_H
 
 #include "types.h"
+#include <assert.h> /* static_assert is a macro from <assert.h> in C11 to C17 */
 #include "PsyX/common/pgxp_defs.h"
 
 extern	int (*GPU_printf)(const char *fmt, ...);
