@@ -4,7 +4,7 @@
    zeroed decode buffers; graphics of the decoded photos will be blank.
    Signatures come from include/psx/libpress.h (PsyQ 4.7 API). */
 #include <string.h>
-#include "libpress.h"
+#include "psx/libpress.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,7 +48,7 @@ void DecDCTvlcBuild(u_short *table)
 		memset(table, 0, sizeof(DECDCTTAB));
 }
 
-void DecDCTin(u_long *buf, int mode)
+void DecDCTin(u_int *buf, int mode)
 {
 	(void)buf;
 	(void)mode;
@@ -56,7 +56,7 @@ void DecDCTin(u_long *buf, int mode)
 		s_in_callback();
 }
 
-void DecDCTout(u_long *buf, int size)
+void DecDCTout(u_int *buf, int size)
 {
 	/* size is in 32-bit words; clear conservatively, then complete the DMA
 	   synchronously so the game's out-callback chain keeps running. */
