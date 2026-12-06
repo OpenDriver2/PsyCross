@@ -2,6 +2,7 @@
 #define LIBGPU_H
 
 #include "types.h"
+#include <assert.h> /* static_assert is a macro from <assert.h> in C11 to C17 */
 #include "PsyX/common/pgxp_defs.h"
 
 extern	int (*GPU_printf)(const char *fmt, ...);
@@ -329,7 +330,7 @@ typedef struct _RECT16 {
 
 #if USE_EXTENDED_PRIM_POINTERS
 
-#if defined(_M_X64) || defined(__amd64__)
+#if UINTPTR_MAX > 0xFFFFFFFFu
 
 #define DECLARE_P_ADDR \
 		uintptr_t addr; \
@@ -347,7 +348,7 @@ typedef struct _RECT16 {
 
 #define P_LEN		2		// 2 longs
 
-#endif // _M_X64 || __amd64__
+#endif // UINTPTR_MAX > 0xFFFFFFFFu
 
 #define DECLARE_P_ADDR_PTAG DECLARE_P_ADDR
 

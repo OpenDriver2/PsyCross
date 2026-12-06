@@ -7,11 +7,6 @@
 
 #include <string.h>
 
-extern "C"
-{
-extern int g_padCommEnable;
-}
-
 typedef struct
 {
 	Sint32				deviceId;	// linked device Id
