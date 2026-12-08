@@ -17,6 +17,8 @@ extern int g_activeKeyboardControllers;
 extern int PsyX_Sys_GetVBlankCount();
 extern int PsyX_Sys_SetVMode(int mode);
 
+extern void PsyX_MDEC_Update(void);	// LibPress.c: completes the MDEC transfers and calls their callbacks
+
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 }
 #endif

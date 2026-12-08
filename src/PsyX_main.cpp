@@ -839,6 +839,8 @@ uint PsyX_CalcFPS();
 
 void PsyX_EndScene()
 {
+	PsyX_MDEC_Update();
+
 	if (!begin_scene_flag)
 		return;
 

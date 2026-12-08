@@ -30,6 +30,8 @@ int ResetCallback(void)
 
 int VSync(int mode)
 {
+	PsyX_MDEC_Update();
+
 	if (mode < 0)
 	{
 		// don't wait but still return vblank count
