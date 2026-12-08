@@ -227,6 +227,9 @@ u_long* ClearOTagR(u_long* ot, int n)
 void SetDispMask(int mask)
 {
 	g_GPUDisabledState = (mask == 0);
+
+	if (mask == 0 && activeDispEnv.isrgb24)
+		PsyX_ShowScreen24(0, 0, 0, 0);
 }
 
 int FntPrint(char* fmt, ...)
@@ -266,7 +269,16 @@ DISPENV* GetDispEnv(DISPENV* env)//(F)
 
 DISPENV* PutDispEnv(DISPENV* env)//To Finish
 {
+	// a 24 bit picture is complete in VRAM, and is shown at once
+	if (env->isrgb24)
+	{
+		activeDispEnv = currentDispEnv = *env;
+		PsyX_ShowScreen24(env->disp.x, env->disp.y, g_GPUDisabledState ? 0 : env->disp.w, env->disp.h);
+		return 0;
+	}
+
 	if (env->isinter != currentDispEnv.isinter ||
+		currentDispEnv.isrgb24 ||
 		env->disp.y == currentDispEnv.disp.y)
 	{
 		// hacky and wacky but it avoids hacks in game code

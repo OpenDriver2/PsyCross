@@ -2,6 +2,7 @@
 
 #include "../PsyX_main.h"
 #include "../iso9660.h"
+#include "../cd/PsyX_CDStream.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -212,6 +213,9 @@ CdlFILE* CdSearchFile(CdlFILE* fp, char* name)
 
 	memset(fp, 0, sizeof(CdlFILE));
 
+	if (!g_UseCDImage)
+		return PsyX_CDStream_SearchFile(fp, name);
+
 	if (!PsyX_CD_CheckImageAvailable())
 		return NULL;
 
@@ -331,6 +335,9 @@ int CdControl(u_char com, u_char * param, u_char * result)
 
 	g_CD_com = com;
 
+	if (PsyX_CDStream_Command(com, param))
+		return 1;
+
 	if (!PsyX_CD_CheckImageAvailable())
 		return 0;
 
@@ -366,6 +373,12 @@ int CdControl(u_char com, u_char * param, u_char * result)
 int CdControlB(u_char com, u_char* param, u_char* result)
 {
 	int ret;
+
+	if (PsyX_CDStream_Command(com, param))
+	{
+		g_CD_com = com;
+		return 1;
+	}
 
 	if (!PsyX_CD_CheckImageAvailable())
 		return 0;
@@ -413,6 +426,9 @@ int CdControlF(u_char com, u_char * param)
 	// TODO: CdControlF() waits for the previous command to complete execution before issuing the new command
 	
 	g_CD_com = com;
+
+	if (PsyX_CDStream_Command(com, param))
+		return 1;
 
 	if (!PsyX_CD_CheckImageAvailable())
 		return 0;
@@ -754,6 +770,7 @@ int ParseCueSheet()
 int CdInit(void)
 {
 	g_cdCurrentSector = 0;
+	PsyX_CDStream_Reset();
 
 	if(g_UseCDImage)
 	{
@@ -780,7 +797,9 @@ int CdLastCom(void)
 
 int CdGetSector(void *madr, int size)
 {
-	_eCdGetSector((char*)madr, size);
+	if (!PsyX_CDStream_GetSector(madr, size))
+		_eCdGetSector((char*)madr, size);
+
 	return 1;
 }
 

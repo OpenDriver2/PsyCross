@@ -1709,6 +1709,78 @@ void GR_UpdateVRAM()
 #endif
 }
 
+// Draws a 24 bit display (DISPENV.isrgb24) to the window; x is in 16 bit pixels, w in 24 bit ones. w 0: black
+void GR_ShowVRAM24(int x, int y, int w, int h)
+{
+	// the stored 16 bit frame is not on the screen any more, it must not be read back over the picture
+	framebuffer_need_update = 0;
+
+#if USE_OPENGL
+	GR_SetScissorState(0);
+	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+
+#if USE_FRAMEBUFFER_BLIT
+	static GLuint s_texture = 0;
+	static GLuint s_framebuffer = 0;
+	static u_char s_pixels[VRAM_WIDTH * VRAM_HEIGHT * 4];
+
+	if (w > (VRAM_WIDTH - x) * 2 / 3)
+		w = (VRAM_WIDTH - x) * 2 / 3;
+
+	if (h > VRAM_HEIGHT - y)
+		h = VRAM_HEIGHT - y;
+
+	if (w <= 0 || h <= 0)
+		return;
+
+	u_char* dst = s_pixels;
+
+	for (int i = 0; i < h; i++)
+	{
+		const u_char* src = (const u_char*)(vram + (y + i) * VRAM_WIDTH + x);
+
+		for (int j = 0; j < w; j++)
+		{
+			*dst++ = *src++;
+			*dst++ = *src++;
+			*dst++ = *src++;
+			*dst++ = 255;
+		}
+	}
+
+	if (!s_texture)
+	{
+		glGenTextures(1, &s_texture);
+		glGenFramebuffers(1, &s_framebuffer);
+	}
+
+	glBindTexture(GL_TEXTURE_2D, s_texture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, s_pixels);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);	// no mipmaps
+	glBindTexture(GL_TEXTURE_2D, 0);
+	g_lastBoundTexture = 0;
+
+	int windowX = 0;
+	int windowW = g_windowWidth;
+#if USE_PGXP
+	// the 2D screen keeps its shape
+	windowW = (int)(g_windowHeight / PSX_SCREEN_ASPECT);
+	windowX = (g_windowWidth - windowW) / 2;
+#endif
+
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, s_framebuffer);
+	glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_texture, 0);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+
+	glBlitFramebuffer(0, 0, w, h, windowX, g_windowHeight, windowX + windowW, 0,
+		GL_COLOR_BUFFER_BIT, g_cfg_bilinearFiltering ? GL_LINEAR : GL_NEAREST);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+#endif
+#endif
+}
+
 void GR_SwapWindow()
 {
 #if defined(RENDERER_OGL) || defined(RENDERER_OGLES)

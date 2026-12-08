@@ -35,6 +35,12 @@ extern int PsyX_SPUAL_GetReverbState();
 extern u_int PsyX_SPUAL_SetReverbVoice(int on_off, u_int voice_bit);
 extern u_int PsyX_SPUAL_GetReverbVoice();
 
+// the sound of the CD (PsyX_CDStream.cpp)
+extern void PsyX_SPUAL_XA_Queue(const short* samples, int count, int channels, int rate);	// count: for each channel
+extern void PsyX_SPUAL_XA_Play();		// starts what is queued, also again after a gap
+extern void PsyX_SPUAL_XA_Stop();		// and drops what is queued
+extern void PsyX_SPUAL_XA_SetVolume(short left, short right);
+
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 }
 #endif

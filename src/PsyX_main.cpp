@@ -1,4 +1,5 @@
 #include "PsyX_main.h"
+#include "cd/PsyX_CDStream.h"
 
 #include "PsyX/PsyX_version.h"
 #include "PsyX/PsyX_globals.h"
@@ -860,6 +861,21 @@ void PsyX_EndScene()
 	SDL_Delay(0);
 }
 
+// The GPU can't draw to a 24 bit display, so there is no scene: the picture comes from VRAM alone
+void PsyX_ShowScreen24(int x, int y, int w, int h)
+{
+	if (begin_scene_flag)
+		PsyX_EndScene();
+
+	if (!PsyX_BeginScene())		// the events and the swap interval
+		return;
+
+	begin_scene_flag = 0;
+
+	GR_ShowVRAM24(x, y, w, h);
+	GR_SwapWindow();
+}
+
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 void PsyX_TakeScreenshot()
 {
@@ -1031,6 +1047,8 @@ void PsyX_Shutdown()
 {
 	if (!g_window)
 		return;
+
+	PsyX_CDStream_Stop();
 
 	// quit vblank thread
 	if (g_intrThread)

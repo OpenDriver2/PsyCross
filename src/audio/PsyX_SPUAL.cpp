@@ -15,7 +15,7 @@
 #include <AL/efx.h>
 #endif
 
-// TODO: implement XA, implement ADSR
+// TODO: implement ADSR
 
 static const char* getALCErrorString(int err)
 {
@@ -106,6 +106,15 @@ LPALDELETEAUXILIARYEFFECTSLOTS alDeleteAuxiliaryEffectSlots = NULL;
 LPALAUXILIARYEFFECTSLOTI alAuxiliaryEffectSloti = NULL;
 
 #endif // __EMSCRIPTEN__
+
+#define XA_NUM_BUFFERS		16
+#define XA_MAX_VOLUME		0x7FFF
+
+static ALuint	s_xaSource = AL_NONE;
+static ALuint	s_xaBuffers[XA_NUM_BUFFERS];
+static ALuint	s_xaFreeBuffers[XA_NUM_BUFFERS];
+static int		s_xaNumFree = 0;
+static float	s_xaGain = 0.0f;
 
 static void InitOpenAlEffects()
 {
@@ -252,6 +261,13 @@ int PsyX_SPUAL_InitSound()
 		alSourcei(voice->alSource, AL_SOURCE_RELATIVE, AL_TRUE);
 	}
 
+	// the sound of the CD
+	alGenSources(1, &s_xaSource);
+	alGenBuffers(XA_NUM_BUFFERS, s_xaBuffers);
+	memcpy(s_xaFreeBuffers, s_xaBuffers, sizeof(s_xaBuffers));
+	s_xaNumFree = XA_NUM_BUFFERS;
+	alSourcei(s_xaSource, AL_SOURCE_RELATIVE, AL_TRUE);
+	alSourcef(s_xaSource, AL_GAIN, s_xaGain);
 
 	InitOpenAlEffects();
 
@@ -265,6 +281,13 @@ void PsyX_SPUAL_ShutdownSound()
 #ifndef __EMSCRIPTEN__
 	if (!g_ALCcontext)
 		return;
+
+	// the CD thread may be playing
+	SDL_LockMutex(g_SpuMutex);
+
+	alDeleteSources(1, &s_xaSource);
+	alDeleteBuffers(XA_NUM_BUFFERS, s_xaBuffers);
+	s_xaSource = AL_NONE;
 
 	for (int i = 0; i < s_spuVoiceCount; i++)
 	{
@@ -285,7 +308,113 @@ void PsyX_SPUAL_ShutdownSound()
 
 	g_ALCcontext = NULL;
 	g_ALCdevice = NULL;
+
+	SDL_UnlockMutex(g_SpuMutex);
 #endif // __EMSCRIPTEN__
+}
+
+//--------------------------------------------------------------------------------
+// The sound of the CD. The thread of PsyX_CDStream.cpp calls these, without sound they do nothing.
+
+static void XA_FreePlayedBuffers()
+{
+	ALint count = 0;
+
+	alGetSourcei(s_xaSource, AL_BUFFERS_PROCESSED, &count);
+
+	while (count-- > 0)
+		alSourceUnqueueBuffers(s_xaSource, 1, &s_xaFreeBuffers[s_xaNumFree++]);
+}
+
+void PsyX_SPUAL_XA_Queue(const short* samples, int count, int channels, int rate)
+{
+	if (!g_spuInit)
+		return;
+
+	SDL_LockMutex(g_SpuMutex);
+
+	if (s_xaSource != AL_NONE)
+	{
+		ALint state;
+
+		XA_FreePlayedBuffers();
+
+		// in a stopped source also the new buffers would count as played
+		alGetSourcei(s_xaSource, AL_SOURCE_STATE, &state);
+
+		if (state == AL_STOPPED)
+			alSourceRewind(s_xaSource);
+
+		if (s_xaNumFree > 0)
+		{
+			const ALuint buffer = s_xaFreeBuffers[--s_xaNumFree];
+
+			alBufferData(buffer, channels == 2 ? AL_FORMAT_STEREO16 : AL_FORMAT_MONO16, samples, count * channels * sizeof(short), rate);
+			alSourceQueueBuffers(s_xaSource, 1, &buffer);
+		}
+	}
+
+	SDL_UnlockMutex(g_SpuMutex);
+}
+
+void PsyX_SPUAL_XA_Play()
+{
+	if (!g_spuInit)
+		return;
+
+	SDL_LockMutex(g_SpuMutex);
+
+	if (s_xaSource != AL_NONE)
+	{
+		ALint state;
+		ALint queued;
+
+		alGetSourcei(s_xaSource, AL_SOURCE_STATE, &state);
+		alGetSourcei(s_xaSource, AL_BUFFERS_QUEUED, &queued);
+
+		if (state == AL_INITIAL && queued > 0)
+			alSourcePlay(s_xaSource);
+	}
+
+	SDL_UnlockMutex(g_SpuMutex);
+}
+
+void PsyX_SPUAL_XA_Stop()
+{
+	if (!g_spuInit)
+		return;
+
+	SDL_LockMutex(g_SpuMutex);
+
+	if (s_xaSource != AL_NONE)
+	{
+		alSourceStop(s_xaSource);
+		alSourcei(s_xaSource, AL_BUFFER, AL_NONE);		// takes all of them out
+		alSourceRewind(s_xaSource);
+		memcpy(s_xaFreeBuffers, s_xaBuffers, sizeof(s_xaBuffers));
+		s_xaNumFree = XA_NUM_BUFFERS;
+	}
+
+	SDL_UnlockMutex(g_SpuMutex);
+}
+
+// NOTE: OpenAL has one volume for a stereo source, the mean of the two
+void PsyX_SPUAL_XA_SetVolume(short left, short right)
+{
+	s_xaGain = (float)(left + right) * 0.5f / (float)XA_MAX_VOLUME;
+
+	if (s_xaGain < 0.0f)
+		s_xaGain = 0.0f;
+
+	if (!g_spuInit)
+		return;
+
+	SDL_LockMutex(g_SpuMutex);
+
+	if (s_xaSource != AL_NONE)
+		alSourcef(s_xaSource, AL_GAIN, s_xaGain);
+
+	SDL_UnlockMutex(g_SpuMutex);
 }
 
 //--------------------------------------------------------------------------------

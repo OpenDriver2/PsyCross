@@ -1,6 +1,6 @@
 /* PsyCross LibPress - the MDEC (movie decoder) in software.
 
-   DecDCTvlc2 unpacks a bitstream of version 2 into the run / level halfwords of the MDEC; DecDCTin hands
+   DecDCTvlc2 unpacks a bitstream of version 2 or 3 into the run / level halfwords of the MDEC; DecDCTin hands
    them over, DecDCTout takes the next pixels. The run / level data is, as on the PSX:
      a word: its size in words | 0x3800 << 16 (the MDEC command, DecDCTin sets its mode bits);
      for each block: quantisation scale << 10 | DC, then run << 10 | level (10 bits, signed), 0xFE00.
@@ -10,7 +10,7 @@
    The transfers are not done by DecDCTout itself: as with the DMA of the PSX the callback comes later, from
    PsyX_MDEC_Update (VSync, PsyX_EndScene) or DecDCToutSync, always on the thread of the game.
 
-   NOTE: bitstreams of version 3 (DC as differences) and DecDCTvlcSize are not implemented. */
+   NOTE: DecDCTvlc always unpacks the whole frame, whatever DecDCTvlcSize says. */
 #include <math.h>
 #include <string.h>
 
@@ -23,7 +23,9 @@
 #define MDEC_CMD_16BIT		0x08000000	/* 0: 24 bit pixels */
 #define MDEC_CMD_STP		0x02000000	/* bit 15 set in the 16 bit pixels */
 #define MDEC_END_OF_BLOCK	0xFE00
-#define MDEC_END_OF_FRAME	0x1FF		/* in place of a DC */
+#define MDEC_END_OF_FRAME	0x1FF		/* in place of a DC, version 2 */
+#define MDEC_END_OF_FRAME3	0x3FF		/* in place of the first DC of a macroblock, version 3 */
+#define MDEC_DC_SIZES		9			/* a DC difference of version 3 has 0..8 bits */
 #define MDEC_BLOCK			64			/* coefficients of a block */
 #define MDEC_VLC_BITS		16			/* the longest code, without its sign */
 #define MDEC_PI				3.14159265358979
@@ -77,6 +79,14 @@ static const MDEC_CODE s_codes[111] =
 	{ 16, 0x1A, 11, 2 }, { 16, 0x19, 12, 2 }, { 16, 0x18, 13, 2 }, { 16, 0x17, 14, 2 },
 	{ 16, 0x16, 15, 2 }, { 16, 0x15, 16, 2 }, { 16, 0x1F, 27, 1 }, { 16, 0x1E, 28, 1 },
 	{ 16, 0x1D, 29, 1 }, { 16, 0x1C, 30, 1 }, { 16, 0x1B, 31, 1 },
+};
+
+/* version 3: the codes before a DC difference, by its size in bits; [0] for Cr and Cb, [1] for Y
+   (ISO 11172-2, tables B.5b and B.5a) */
+static const struct { u_char length; u_char code; } s_dcCodes[2][MDEC_DC_SIZES] =
+{
+	{ { 2, 0x00 }, { 2, 0x01 }, { 2, 0x02 }, { 3, 0x06 }, { 4, 0x0E }, { 5, 0x1E }, { 6, 0x3E }, { 7, 0x7E }, { 8, 0xFE } },
+	{ { 3, 0x04 }, { 2, 0x00 }, { 2, 0x01 }, { 3, 0x05 }, { 3, 0x06 }, { 4, 0x0E }, { 5, 0x1E }, { 6, 0x3E }, { 7, 0x7E } },
 };
 
 /* the default quantisation matrix of the MDEC, by the place of the coefficient */
@@ -170,6 +180,37 @@ static int MDEC_GetBits(MDEC_BITS* bits, int count)
 	bits->count -= count;
 
 	return value;
+}
+
+/* version 3: adds the next difference to the DC of the last block of the colour; 0: no such code */
+static int MDEC_AddDCDifference(MDEC_BITS* bits, int luma, int* dc)
+{
+	int size;
+
+	for (size = 0; size < MDEC_DC_SIZES; size++)
+	{
+		const int length = s_dcCodes[luma][size].length;
+
+		if (MDEC_PeekBits(bits, length) != s_dcCodes[luma][size].code)
+			continue;
+
+		MDEC_GetBits(bits, length);
+
+		if (size > 0)
+		{
+			int value = MDEC_GetBits(bits, size);
+
+			/* the lower half are the negative ones */
+			if (value < 1 << (size - 1))
+				value -= (1 << size) - 1;
+
+			*dc += value * 4;
+		}
+
+		return 1;
+	}
+
+	return 0;
 }
 
 static int MDEC_Signed10(int value)
@@ -386,6 +427,16 @@ int DecDCTBufSize(u_long* bs)
 	return *(u_short*)bs;
 }
 
+/* size: the most words DecDCTvlc unpacks in one call, 0: all */
+int DecDCTvlcSize(int size)
+{
+	static int s_vlcSize = 0;
+	const int old = s_vlcSize;
+
+	s_vlcSize = size;
+	return old;
+}
+
 int DecDCTvlc(u_long* bs, u_long* buf)
 {
 	return DecDCTvlc2(bs, buf, NULL);
@@ -399,6 +450,8 @@ int DecDCTvlc2(u_long* bs, u_long* buf, DECDCTTAB table)
 	u_short* end;
 	MDEC_BITS bits;
 	int scale;
+	int lastDC[3] = { 0, 0, 0 };	/* version 3: of Cr, Cb and Y */
+	int block = 0;					/* of the macroblock */
 
 	(void)table;
 
@@ -408,7 +461,7 @@ int DecDCTvlc2(u_long* bs, u_long* buf, DECDCTTAB table)
 	out += 2;
 	end = out + header[0] * 2;
 
-	if (header[1] != MDEC_MAGIC || header[3] != 2)
+	if (header[1] != MDEC_MAGIC || (header[3] != 2 && header[3] != 3))
 	{
 		eprinterr("unsupported bitstream (id %x, version %d)\n", header[1], header[3]);
 	}
@@ -421,10 +474,31 @@ int DecDCTvlc2(u_long* bs, u_long* buf, DECDCTTAB table)
 
 		while (out < end)
 		{
-			const int dc = MDEC_GetBits(&bits, 10);
+			int dc;
 
-			if (dc == MDEC_END_OF_FRAME)
-				break;
+			if (header[3] == 2)
+			{
+				dc = MDEC_GetBits(&bits, 10);
+
+				if (dc == MDEC_END_OF_FRAME)
+					break;
+			}
+			else
+			{
+				const int colour = block < 2 ? block : 2;
+
+				if (block == 0 && MDEC_PeekBits(&bits, 10) == MDEC_END_OF_FRAME3)
+					break;
+
+				if (!MDEC_AddDCDifference(&bits, colour == 2, &lastDC[colour]))
+				{
+					eprinterr("bad DC code in the bitstream\n");
+					break;
+				}
+
+				dc = lastDC[colour] & 0x3FF;
+				block = (block + 1) % 6;
+			}
 
 			*out++ = (u_short)(scale | dc);
 

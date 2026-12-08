@@ -188,9 +188,13 @@ int SpuClearReverbWorkArea(int mode)
 	return 0;
 }
 
+/* NOTE: only the volume of the CD is implemented */
 void SpuSetCommonAttr(SpuCommonAttr* attr)
 {
-	PSYX_UNIMPLEMENTED();
+	if (attr->mask == 0 || (attr->mask & (SPU_COMMON_CDVOLL | SPU_COMMON_CDVOLR)))
+		PsyX_SPUAL_XA_SetVolume(attr->cd.volume.left, attr->cd.volume.right);
+	else
+		PSYX_UNIMPLEMENTED();
 }
 
 int SpuInitMalloc(int num, char* top)
@@ -366,7 +370,7 @@ void SpuSetCommonCDMix(int cd_mix)
 
 void SpuSetCommonCDVolume(short cd_left, short cd_right)
 {
-	PSYX_UNIMPLEMENTED();
+	PsyX_SPUAL_XA_SetVolume(cd_left, cd_right);
 }
 
 void SpuSetCommonCDReverb(int cd_reverb)
