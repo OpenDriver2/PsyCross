@@ -184,6 +184,9 @@ extern void			GR_SaveVRAM(const char* outputFileName, int x, int y, int width, i
 extern void			GR_CopyVRAM(unsigned short* src, int x, int y, int w, int h, int dst_x, int dst_y);
 extern void			GR_ReadVRAM(unsigned short* dst, int x, int y, int dst_w, int dst_h);
 
+// Copies a part of the picture being drawn to VRAM; screen: where in VRAM the picture is
+extern void			GR_MoveScreenToVRAM(const RECT16* rect, const RECT16* screen, int dst_x, int dst_y);
+
 extern void			GR_StoreFrameBuffer(int x, int y, int w, int h);
 extern void			GR_ShowVRAM24(int x, int y, int w, int h);
 extern void			GR_UpdateVRAM();

@@ -267,6 +267,13 @@ GLuint		g_glVRAMFramebuffer;
 GLuint		g_glOffscreenFramebuffer;
 GrPBO		g_glOffscreenPBO;
 
+// GR_MoveScreenToVRAM: the last copy, until it is read back from the GPU
+static GLuint	s_moveTexture = 0;
+static GLuint	s_moveFramebuffer = 0;
+static GLuint	s_moveBuffer = 0;
+static RECT16	s_moveRect = { 0,0,0,0 };		// in VRAM
+static int		s_movePending = 0;
+
 #endif
 
 #if defined(RENDERER_OGL) || defined(RENDERER_OGLES)
@@ -411,6 +418,16 @@ void GR_Shutdown()
 
 	PBO_Destroy(&g_glFramebufferPBO);
 	PBO_Destroy(&g_glOffscreenPBO);
+
+	if (s_moveTexture)
+	{
+		glDeleteBuffers(1, &s_moveBuffer);
+		glDeleteFramebuffers(1, &s_moveFramebuffer);
+		glDeleteTextures(1, &s_moveTexture);
+		s_moveTexture = 0;
+	}
+
+	s_movePending = 0;
 
 	glDeleteFramebuffers(1, &g_glBlitFramebuffer);
 	glDeleteFramebuffers(1, &g_glOffscreenFramebuffer);
@@ -1331,9 +1348,22 @@ void GR_DestroyTexture(TextureID texture)
 #endif
 }
 
+// New data in all of the place of the last GR_MoveScreenToVRAM: the copy must not come over it later
+static void DropScreenMove(int x, int y, int w, int h)
+{
+#if USE_OPENGL
+	if (x <= s_moveRect.x && y <= s_moveRect.y &&
+		x + w >= s_moveRect.x + s_moveRect.w && y + h >= s_moveRect.y + s_moveRect.h)
+	{
+		s_movePending = 0;
+	}
+#endif
+}
+
 void GR_ClearVRAM(int x, int y, int w, int h, unsigned char r, unsigned char g, unsigned char b)
 {
 	vram_need_update = 1;
+	DropScreenMove(x, y, w, h);
 
 	u_short* dst = vram + x + y * VRAM_WIDTH;
 
@@ -1617,7 +1647,8 @@ void GR_StoreFrameBuffer(int x, int y, int w, int h)
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);					// source is backbuffer
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glBlitFramebuffer);
 
-		glBlitFramebuffer(0, 0, g_windowWidth, g_windowHeight, x, y + h, x + w, y, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		// the texture has only the screen, not all of VRAM
+		glBlitFramebuffer(0, 0, g_windowWidth, g_windowHeight, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 
 		// Blit framebuffer to VRAM screen area
 
@@ -1650,9 +1681,126 @@ void GR_StoreFrameBuffer(int x, int y, int w, int h)
 #endif
 }
 
+// Puts the last GR_MoveScreenToVRAM to VRAM; waits for the GPU if it has not drawn that far
+static void FinishScreenMove()
+{
+#if USE_OPENGL && USE_FRAMEBUFFER_BLIT
+	if (!s_movePending)
+		return;
+
+	s_movePending = 0;
+
+	const int w = s_moveRect.w;
+	const int h = s_moveRect.h;
+
+	glBindBuffer(GL_PIXEL_PACK_BUFFER, s_moveBuffer);
+
+	const u_char* src = (const u_char*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, w * h * 4, GL_MAP_READ_BIT);
+
+	if (src)
+	{
+		for (int i = 0; i < h; i++)
+		{
+			u_short* dst = vram + (s_moveRect.y + i) * VRAM_WIDTH + s_moveRect.x;
+
+			for (int j = 0; j < w; j++, src += 4)
+				*dst++ = (src[0] >> 3) | ((src[1] >> 3) << 5) | ((src[2] >> 3) << 10);
+		}
+
+		glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+		vram_need_update = 1;
+	}
+	else
+		eprintwarn("Failed to map the buffer\n");
+
+	glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+#endif
+}
+
+void GR_MoveScreenToVRAM(const RECT16* rect, const RECT16* screen, int dst_x, int dst_y)
+{
+#if USE_OPENGL && USE_FRAMEBUFFER_BLIT
+	const int w = rect->w;
+	const int h = rect->h;
+
+	if (w <= 0 || h <= 0 || dst_x < 0 || dst_y < 0 || dst_x + w > VRAM_WIDTH || dst_y + h > VRAM_HEIGHT)
+		return;
+
+	// there is room for one copy; one to the same place replaces it
+	DropScreenMove(dst_x, dst_y, w, h);
+	FinishScreenMove();
+
+	if (!s_moveTexture)
+	{
+		glGenTextures(1, &s_moveTexture);
+		glGenFramebuffers(1, &s_moveFramebuffer);
+		glGenBuffers(1, &s_moveBuffer);
+		s_moveRect.w = s_moveRect.h = 0;
+	}
+
+	const int resize = s_moveRect.w != w || s_moveRect.h != h;
+
+	s_moveRect.x = dst_x;
+	s_moveRect.y = dst_y;
+	s_moveRect.w = w;
+	s_moveRect.h = h;
+
+	if (resize)
+	{
+		glBindTexture(GL_TEXTURE_2D, s_moveTexture);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture);
+	}
+
+	// the place in the window
+	float windowX = 0.0f;
+	float windowW = (float)g_windowWidth;
+#if USE_PGXP
+	// the 2D screen keeps its shape
+	windowW = (float)g_windowHeight / PSX_SCREEN_ASPECT;
+	windowX = ((float)g_windowWidth - windowW) * 0.5f;
+#endif
+	const float scaleX = windowW / (float)screen->w;
+	const float scaleY = (float)g_windowHeight / (float)screen->h;
+
+	const int left = (int)(windowX + (rect->x - screen->x) * scaleX);
+	const int right = (int)(windowX + (rect->x - screen->x + w) * scaleX);
+	const int top = g_windowHeight - (int)((rect->y - screen->y) * scaleY);
+	const int bottom = g_windowHeight - (int)((rect->y - screen->y + h) * scaleY);
+
+	// the scissor would cut the copy too; each split sets its own
+	GR_SetScissorState(0);
+
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_moveFramebuffer);
+
+	if (resize)
+		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_moveTexture, 0);
+
+	// the top line first, as in VRAM
+	glBlitFramebuffer(left, top, right, bottom, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+	// the GPU puts it to the buffer when it gets there, nothing waits here
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, s_moveFramebuffer);
+	glBindBuffer(GL_PIXEL_PACK_BUFFER, s_moveBuffer);
+	glBufferData(GL_PIXEL_PACK_BUFFER, w * h * 4, NULL, GL_STREAM_READ);
+	glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+	glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, g_PreviousOffscreenState ? g_glOffscreenFramebuffer : 0);
+
+	s_movePending = 1;
+#else
+	GR_CopyVRAM(NULL, rect->x, rect->y, rect->w, rect->h, dst_x, dst_y);
+#endif
+}
+
 void GR_CopyVRAM(unsigned short* src, int x, int y, int w, int h, int dst_x, int dst_y)
 {
 	vram_need_update = 1;
+	DropScreenMove(dst_x, dst_y, w, h);
 
 	int stride = w;
 
@@ -1679,6 +1827,8 @@ void GR_ReadVRAM(unsigned short* dst, int x, int y, int dst_w, int dst_h)
 {
 	unsigned short* src = vram + x + VRAM_WIDTH * y;
 
+	FinishScreenMove();
+
 	for (int i = 0; i < dst_h; i++) {
 		SDL_memcpy(dst, src, dst_w * sizeof(short));
 		dst += dst_w;
@@ -1688,6 +1838,8 @@ void GR_ReadVRAM(unsigned short* dst, int x, int y, int dst_w, int dst_h)
 
 void GR_UpdateVRAM()
 {
+	FinishScreenMove();
+
 	if (!vram_need_update)
 		return;
 

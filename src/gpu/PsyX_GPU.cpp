@@ -48,6 +48,11 @@ struct GPUDrawSplit
 	u_short			numVerts;
 
 	const char*		debugText;
+
+	// DR_MOVE from the screen: no vertices, a copy at this point of the drawing
+	bool			isMove;
+	RECT16			moveRect;
+	short			moveX, moveY;
 };
 
 #define MAX_DRAW_SPLITS	 4096
@@ -686,7 +691,8 @@ static void AddSplit(bool semiTrans, bool textured)
 	}
 
 	// FIXME: compare drawing environment too?
-	if (curSplit.blendMode == blendMode &&
+	if (!curSplit.isMove &&
+		curSplit.blendMode == blendMode &&
 		curSplit.texFormat == texFormat &&
 		curSplit.textureId == textureId &&
 		curSplit.drawPrimMode == g_DrawPrimMode &&
@@ -716,6 +722,7 @@ static void AddSplit(bool semiTrans, bool textured)
 	split.drawenv = activeDrawEnv;
 	split.dispenv = activeDispEnv;
 	split.debugText = currentSplitDebugText;
+	split.isMove = false;
 
 	split.drawenv.tw.w = overrideTextureWidth;
 	split.drawenv.tw.h = overrideTextureHeight;
@@ -724,8 +731,46 @@ static void AddSplit(bool semiTrans, bool textured)
 	split.numVerts = 0;
 }
 
+// A copy of what is drawn so far. Returns false if the source is not on the screen being drawn
+static bool AddMoveSplit(const RECT16& rect, int x, int y)
+{
+	const RECT16& screen = activeDispEnv.disp;
+
+	if (!activeDrawEnv.dfe ||
+		rect.x < screen.x || rect.x + rect.w > screen.x + screen.w ||
+		rect.y < screen.y || rect.y + rect.h > screen.y + screen.h)
+	{
+		return false;
+	}
+
+	if (g_splitIndex + 1 >= MAX_DRAW_SPLITS)
+		return false;
+
+	GPUDrawSplit& curSplit = g_splits[g_splitIndex];
+	curSplit.numVerts = g_vertexIndex - curSplit.startVertex;
+
+	GPUDrawSplit& split = g_splits[++g_splitIndex];
+	split.drawenv = activeDrawEnv;
+	split.dispenv = activeDispEnv;
+	split.debugText = nullptr;
+	split.startVertex = g_vertexIndex;
+	split.numVerts = 0;
+	split.isMove = true;
+	split.moveRect = rect;
+	split.moveX = x;
+	split.moveY = y;
+
+	return true;
+}
+
 void DrawSplit(const GPUDrawSplit& split)
 {
+	if (split.isMove)
+	{
+		GR_MoveScreenToVRAM(&split.moveRect, &split.dispenv.disp, split.moveX, split.moveY);
+		return;
+	}
+
 	if(split.debugText)
 		GR_PushDebugLabel(split.debugText);
 
@@ -1560,7 +1605,9 @@ int ParsePrimitive(P_TAG* polyTag)
 			*(uint*)&rect.x = *(uint*)&drmove->code[2];
 			*(uint*)&rect.w = *(uint*)&drmove->code[4];
 
-			MoveImage(&rect, x, y);
+			if (!AddMoveSplit(rect, x, y))
+				MoveImage(&rect, x, y);
+
 			primLength = 5;
 		}
 		break;
