@@ -32,6 +32,9 @@ extern void PsyX_SPUAL_GetAllKeysStatus(char* status);
 extern int PsyX_SPUAL_SetMute(int on_off);
 extern int PsyX_SPUAL_SetReverb(int on_off);
 extern int PsyX_SPUAL_GetReverbState();
+extern int PsyX_SPUAL_SetReverbModeParam(const SpuReverbAttr* attr);
+extern void PsyX_SPUAL_GetReverbModeParam(SpuReverbAttr* attr);
+extern void PsyX_SPUAL_SetReverbDepth(const SpuReverbAttr* attr);
 extern u_int PsyX_SPUAL_SetReverbVoice(int on_off, u_int voice_bit);
 extern u_int PsyX_SPUAL_GetReverbVoice();
 

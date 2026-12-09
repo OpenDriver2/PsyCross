@@ -4,8 +4,10 @@
 #include "psx/libetc.h"
 #include "psx/libmath.h"
 #include "PsyX_SPUAL.h"
+#include "PsyX_SPUReverb.h"
 
 #include <string.h>
+#include <stdlib.h>
 #include <assert.h>
 #include <AL/al.h>
 #include <AL/alc.h>
@@ -89,8 +91,7 @@ SPUALVoice	g_SpuVoices[s_spuVoiceCount];
 ALCdevice*	g_ALCdevice = NULL;
 ALCcontext* g_ALCcontext = NULL;
 int			g_SPUMuted = 0;
-ALuint		g_ALEffectSlots[2];
-int			g_currEffectSlotIdx = 0;
+ALuint		g_ALEffectSlot = 0;
 ALuint		g_nAlReverbEffect = 0;
 int			g_enableSPUReverb = 0;
 int			g_ALEffectsSupported = 0;
@@ -104,6 +105,7 @@ LPALEFFECTF alEffectf = NULL;
 LPALGENAUXILIARYEFFECTSLOTS alGenAuxiliaryEffectSlots = NULL;
 LPALDELETEAUXILIARYEFFECTSLOTS alDeleteAuxiliaryEffectSlots = NULL;
 LPALAUXILIARYEFFECTSLOTI alAuxiliaryEffectSloti = NULL;
+LPALAUXILIARYEFFECTSLOTF alAuxiliaryEffectSlotf = NULL;
 
 #endif // __EMSCRIPTEN__
 
@@ -115,6 +117,111 @@ static ALuint	s_xaBuffers[XA_NUM_BUFFERS];
 static ALuint	s_xaFreeBuffers[XA_NUM_BUFFERS];
 static int		s_xaNumFree = 0;
 static float	s_xaGain = 0.0f;
+
+// as libspu after SpuInit: no reverb until the game sets a mode and the depth
+static SpuReverbAttr	s_reverbAttr = { 0, SPU_REV_MODE_OFF, { 0, 0 }, 0, 0 };
+
+#ifndef __EMSCRIPTEN__
+
+// The reverb is a convolution with the response of the SPU (PsyX_SPUReverb.cpp) if OpenAL has it
+// (OpenAL Soft 1.21 and later), else a reverb of OpenAL, the same one for all modes
+static int		s_reverbConvolution = 0;
+static ALuint	s_reverbBuffer = AL_NONE;		// the response
+
+// How loud OpenAL plays a voice of the full volume in the centre, where PsyX_SPUAL_SetVoiceAttr places it, on
+// each side; the SPU plays it with 1. The reverb gets the same, to be as loud next to the voice as on the SPU.
+// NOTE: measured with OpenAL Soft 1.23.1, stereo output without HRTF
+#define VOICE_CENTRE_GAIN	0.5956f
+
+static void SetVoiceReverbSend(SPUALVoice* voice)
+{
+	if (voice->alSource == AL_NONE)
+		return;
+
+	alSource3i(voice->alSource, AL_AUXILIARY_SEND_FILTER, voice->reverb ? g_ALEffectSlot : AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
+}
+
+static void UpdateReverbDepth()
+{
+	// NOTE: the slot has one volume for both sides, the mean; the sign (the phase) is lost
+	const float depth = (float)(abs(s_reverbAttr.depth.left) + abs(s_reverbAttr.depth.right)) * 0.5f / 32768.0f;
+
+	if (g_ALEffectsSupported && s_reverbConvolution)
+		alAuxiliaryEffectSlotf(g_ALEffectSlot, AL_EFFECTSLOT_GAIN, depth);
+}
+
+// Puts the response of the mode to the slot
+static void UpdateReverbMode()
+{
+	float* response;
+	int frames;
+
+	if (!g_ALEffectsSupported || !s_reverbConvolution)
+		return;
+
+	response = (float*)malloc(SPU_REVERB_RESPONSE_MAX * 2 * sizeof(float));
+
+	if (!response)
+		return;
+
+	frames = PsyX_SPUReverb_GetResponse(s_reverbAttr.mode, s_reverbAttr.delay, s_reverbAttr.feedback, response);
+
+	if (frames == 0)	// the mode is off
+	{
+		frames = 1;
+		response[0] = response[1] = 0.0f;
+	}
+
+	for (int i = 0; i < frames * 2; i++)
+		response[i] *= VOICE_CENTRE_GAIN;
+
+	// the buffer of a slot in use can't be changed: a new slot
+	for (int i = 0; i < s_spuVoiceCount; i++)
+		alSource3i(g_SpuVoices[i].alSource, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
+
+	alDeleteAuxiliaryEffectSlots(1, &g_ALEffectSlot);
+	alGenAuxiliaryEffectSlots(1, &g_ALEffectSlot);
+
+	alBufferData(s_reverbBuffer, AL_FORMAT_STEREO_FLOAT32, response, frames * 2 * sizeof(float), SPU_REVERB_RESPONSE_RATE);
+	free(response);
+
+	alAuxiliaryEffectSloti(g_ALEffectSlot, AL_BUFFER, s_reverbBuffer);
+
+	if (g_enableSPUReverb)
+		alAuxiliaryEffectSloti(g_ALEffectSlot, AL_EFFECTSLOT_EFFECT, g_nAlReverbEffect);
+
+	for (int i = 0; i < s_spuVoiceCount; i++)
+		SetVoiceReverbSend(&g_SpuVoices[i]);
+
+	UpdateReverbDepth();
+}
+
+static int InitConvolutionReverb()
+{
+	ALenum type;
+
+	if (alIsExtensionPresent("AL_SOFTX_convolution_reverb"))
+		type = alGetEnumValue("AL_EFFECT_CONVOLUTION_REVERB_SOFT");
+	else if (alIsExtensionPresent("AL_SOFTX_convolution_effect"))	// its name since OpenAL Soft 1.24
+		type = alGetEnumValue("AL_EFFECT_CONVOLUTION_SOFT");
+	else
+		return 0;
+
+	if (type == 0 || type == -1 || !alIsExtensionPresent("AL_EXT_FLOAT32"))
+		return 0;
+
+	alGetError();
+	alEffecti(g_nAlReverbEffect, AL_EFFECT_TYPE, type);
+
+	if (alGetError() != AL_NO_ERROR)
+		return 0;
+
+	alGenBuffers(1, &s_reverbBuffer);
+
+	return 1;
+}
+
+#endif // __EMSCRIPTEN__
 
 static void InitOpenAlEffects()
 {
@@ -133,16 +240,28 @@ static void InitOpenAlEffects()
 	alGenAuxiliaryEffectSlots = (LPALGENAUXILIARYEFFECTSLOTS)alGetProcAddress("alGenAuxiliaryEffectSlots");
 	alDeleteAuxiliaryEffectSlots = (LPALDELETEAUXILIARYEFFECTSLOTS)alGetProcAddress("alDeleteAuxiliaryEffectSlots");
 	alAuxiliaryEffectSloti = (LPALAUXILIARYEFFECTSLOTI)alGetProcAddress("alAuxiliaryEffectSloti");
+	alAuxiliaryEffectSlotf = (LPALAUXILIARYEFFECTSLOTF)alGetProcAddress("alAuxiliaryEffectSlotf");
 
 	int max_sends = 0;
 	alcGetIntegerv(g_ALCdevice, ALC_MAX_AUXILIARY_SENDS, 1, &max_sends);
 
 	// make reverb effect slot
-	g_currEffectSlotIdx = 0;
-	alGenAuxiliaryEffectSlots(1, g_ALEffectSlots);
+	alGenAuxiliaryEffectSlots(1, &g_ALEffectSlot);
 
 	// make reverb effect
 	alGenEffects(1, &g_nAlReverbEffect);
+
+	g_ALEffectsSupported = 1;
+	s_reverbConvolution = InitConvolutionReverb();
+
+	if (s_reverbConvolution)
+	{
+		UpdateReverbMode();
+
+		eprintf("PSX SPU effects are supported and initialized (SPU reverb)\n");
+		return;
+	}
+
 	alEffecti(g_nAlReverbEffect, AL_EFFECT_TYPE, AL_EFFECT_REVERB);
 
 	// setup defaults of effect
@@ -156,11 +275,9 @@ static void InitOpenAlEffects()
 	alEffectf(g_nAlReverbEffect, AL_REVERB_DENSITY, 0.1f);
 	alEffectf(g_nAlReverbEffect, AL_REVERB_AIR_ABSORPTION_GAINHF, 0.1f);
 
-	g_ALEffectsSupported = 1;
-
 	eprintf("PSX SPU effects are supported and initialized\n");
 
-	alAuxiliaryEffectSloti(g_ALEffectSlots[g_currEffectSlotIdx], AL_EFFECTSLOT_EFFECT, g_nAlReverbEffect);
+	alAuxiliaryEffectSloti(g_ALEffectSlot, AL_EFFECTSLOT_EFFECT, g_nAlReverbEffect);
 #endif // __EMSCRIPTEN__
 }
 
@@ -298,9 +415,14 @@ void PsyX_SPUAL_ShutdownSound()
 
 	if (g_ALEffectsSupported)
 	{
+		alDeleteAuxiliaryEffectSlots(1, &g_ALEffectSlot);
 		alDeleteEffects(1, &g_nAlReverbEffect);
 		g_ALEffectsSupported = AL_NONE;
-		alDeleteAuxiliaryEffectSlots(1, g_ALEffectSlots);
+
+		if (s_reverbConvolution)
+			alDeleteBuffers(1, &s_reverbBuffer);
+
+		s_reverbConvolution = 0;
 	}
 
 	alcDestroyContext(g_ALCcontext);
@@ -910,18 +1032,7 @@ int PsyX_SPUAL_SetReverb(int on_off)
 #ifndef __EMSCRIPTEN__
 	// switch if needed
 	if (g_ALEffectsSupported && old_state != g_enableSPUReverb)
-	{
-		if (g_enableSPUReverb)
-		{
-			alAuxiliaryEffectSloti(g_ALEffectSlots[g_currEffectSlotIdx], AL_EFFECTSLOT_EFFECT, g_nAlReverbEffect);
-		}
-		else
-		{
-			g_currEffectSlotIdx = 0;
-			alAuxiliaryEffectSloti(g_ALEffectSlots[0], AL_EFFECTSLOT_EFFECT, AL_EFFECT_NULL);
-			alAuxiliaryEffectSloti(g_ALEffectSlots[1], AL_EFFECTSLOT_EFFECT, AL_EFFECT_NULL);
-		}
-	}
+		alAuxiliaryEffectSloti(g_ALEffectSlot, AL_EFFECTSLOT_EFFECT, g_enableSPUReverb ? g_nAlReverbEffect : AL_EFFECT_NULL);
 #endif // __EMSCRIPTEN__
 	return old_state;
 }
@@ -929,6 +1040,82 @@ int PsyX_SPUAL_SetReverb(int on_off)
 int PsyX_SPUAL_GetReverbState()
 {
 	return g_enableSPUReverb;
+}
+
+void PsyX_SPUAL_SetReverbDepth(const SpuReverbAttr* attr)
+{
+	if (attr->mask == 0 || (attr->mask & SPU_REV_DEPTHL))
+		s_reverbAttr.depth.left = attr->depth.left;
+
+	if (attr->mask == 0 || (attr->mask & SPU_REV_DEPTHR))
+		s_reverbAttr.depth.right = attr->depth.right;
+
+	if (!g_spuInit)
+		return;
+
+#ifndef __EMSCRIPTEN__
+	SDL_LockMutex(g_SpuMutex);
+	UpdateReverbDepth();
+	SDL_UnlockMutex(g_SpuMutex);
+#endif // __EMSCRIPTEN__
+}
+
+// As libspu: a new mode sets the depth to 0, whatever the mask says of the depth
+int PsyX_SPUAL_SetReverbModeParam(const SpuReverbAttr* attr)
+{
+	const SpuReverbAttr old = s_reverbAttr;
+	const int all = attr->mask == 0;
+	const int setMode = all || (attr->mask & SPU_REV_MODE);
+
+	if (setMode)
+	{
+		const int mode = attr->mode & ~SPU_REV_MODE_CLEAR_WA;
+
+		if (mode < SPU_REV_MODE_OFF || mode >= SPU_REV_MODE_MAX)
+			return SPU_ERROR;
+
+		s_reverbAttr.mode = mode;
+		s_reverbAttr.delay = mode == SPU_REV_MODE_ECHO || mode == SPU_REV_MODE_DELAY ? SPU_REVERB_PARAM_MAX : 0;
+		s_reverbAttr.feedback = mode == SPU_REV_MODE_ECHO ? SPU_REVERB_PARAM_MAX : 0;
+		s_reverbAttr.depth.left = 0;
+		s_reverbAttr.depth.right = 0;
+	}
+
+	if (s_reverbAttr.mode == SPU_REV_MODE_ECHO || s_reverbAttr.mode == SPU_REV_MODE_DELAY)
+	{
+		if (all || (attr->mask & SPU_REV_DELAYTIME))
+			s_reverbAttr.delay = attr->delay;
+
+		if (all || (attr->mask & SPU_REV_FEEDBACK))
+			s_reverbAttr.feedback = attr->feedback;
+	}
+
+	if (!setMode)
+		PsyX_SPUAL_SetReverbDepth(attr);
+
+	if (!g_spuInit)
+		return SPU_SUCCESS;
+
+#ifndef __EMSCRIPTEN__
+	SDL_LockMutex(g_SpuMutex);
+
+	if (s_reverbAttr.mode != old.mode || s_reverbAttr.delay != old.delay || s_reverbAttr.feedback != old.feedback)
+		UpdateReverbMode();
+	else
+		UpdateReverbDepth();
+
+	SDL_UnlockMutex(g_SpuMutex);
+#endif // __EMSCRIPTEN__
+
+	return SPU_SUCCESS;
+}
+
+void PsyX_SPUAL_GetReverbModeParam(SpuReverbAttr* attr)
+{
+	attr->mode = s_reverbAttr.mode;
+	attr->depth = s_reverbAttr.depth;
+	attr->delay = s_reverbAttr.delay;
+	attr->feedback = s_reverbAttr.feedback;
 }
 
 u_int PsyX_SPUAL_SetReverbVoice(int on_off, u_int voice_bit)
@@ -953,10 +1140,7 @@ u_int PsyX_SPUAL_SetReverbVoice(int on_off, u_int voice_bit)
 
 		voice->reverb = on_off > 0;
 #ifndef __EMSCRIPTEN__
-		if (on_off)
-			alSource3i(alSource, AL_AUXILIARY_SEND_FILTER, g_ALEffectSlots[g_currEffectSlotIdx], 0, AL_FILTER_NULL);
-		else
-			alSource3i(alSource, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
+		SetVoiceReverbSend(voice);
 #endif // __EMSCRIPTEN__
 	}
 

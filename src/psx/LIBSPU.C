@@ -146,19 +146,18 @@ int SpuGetReverb(void)
 
 int SpuSetReverbModeParam(SpuReverbAttr* attr)
 {
-	PSYX_UNIMPLEMENTED();
-	return 0;
+	return PsyX_SPUAL_SetReverbModeParam(attr);
 }
 
 void SpuGetReverbModeParam(SpuReverbAttr* attr)
 {
-	PSYX_UNIMPLEMENTED();
+	PsyX_SPUAL_GetReverbModeParam(attr);
 }
 
 int SpuSetReverbDepth(SpuReverbAttr* attr)
 {
-	PSYX_UNIMPLEMENTED();
-	return 0;
+	PsyX_SPUAL_SetReverbDepth(attr);
+	return SPU_SUCCESS;
 }
 
 int SpuReserveReverbWorkArea(int on_off)
@@ -233,13 +232,23 @@ void SpuSetCommonMasterVolume(short mvol_left, short mvol_right)// (F)
 
 int SpuSetReverbModeType(int mode)
 {
-	PSYX_UNIMPLEMENTED();
-	return 0;
+	SpuReverbAttr attr;
+
+	attr.mask = SPU_REV_MODE;
+	attr.mode = mode;
+
+	return PsyX_SPUAL_SetReverbModeParam(&attr);
 }
 
 void SpuSetReverbModeDepth(short depth_left, short depth_right)
 {
-	PSYX_UNIMPLEMENTED();
+	SpuReverbAttr attr;
+
+	attr.mask = SPU_REV_DEPTHL | SPU_REV_DEPTHR;
+	attr.depth.left = depth_left;
+	attr.depth.right = depth_right;
+
+	PsyX_SPUAL_SetReverbDepth(&attr);
 }
 
 void SpuGetVoiceVolume(int vNum, short* volL, short* volR)
